@@ -373,6 +373,39 @@ public class BuildFreshnessTests
         }
     }
 
+    [Fact]
+    public void ProjectIsStale_WhenGitStatusOutputIsLarge_DoesNotHang()
+    {
+        if (string.IsNullOrEmpty(CliUtil.FindOnPath("git")))
+            return;
+        var root = CreateProject("Demo.Api");
+        try
+        {
+            InitGitRepo(root);
+            var projectDir = Path.Combine(root, "src", "Demo.Api");
+            var junk = Path.Combine(projectDir, "junk");
+            Directory.CreateDirectory(junk);
+            for (var i = 0; i < 2000; i++)
+                File.WriteAllText(Path.Combine(junk, "n" + i + ".cs"), "x");
+            File.WriteAllText(Path.Combine(projectDir, "Program.cs"), "Console.WriteLine(1);");
+            var dll = Path.Combine(projectDir, "bin", "Debug", "net8.0", "Demo.Api.dll");
+            var now = DateTime.UtcNow;
+            File.SetLastWriteTimeUtc(dll, now.AddMinutes(-5));
+            File.SetLastWriteTimeUtc(Path.Combine(projectDir, "Program.cs"), now);
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var state = BuildFreshness.ProjectBuildState(root, DemoApiInfo());
+            sw.Stop();
+
+            Assert.Equal("stale", state.Status);
+            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(6), "git 狀態讀取卡住 " + sw.Elapsed);
+        }
+        finally
+        {
+            TryDelete(root);
+        }
+    }
+
     static ProjectInfo DemoApiInfo() => new(
         RelDir: "src/Demo.Api",
         Name: "Demo.Api",

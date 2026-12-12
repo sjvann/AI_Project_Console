@@ -90,6 +90,19 @@ public sealed partial class ConsoleSession
     void WarnBusy() =>
         _native.Info("忙碌中", _occupancy.IsActive ? _occupancy.BusyDialogBody : "請等待目前工作完成。");
 
+    void SetOccupancyPhase(string title, OccupancyKind kind, bool showCounts)
+    {
+        if (!_occupancyOwned)
+            return;
+        _occupancy = _occupancy with { Title = title, Kind = kind };
+        if (!showCounts)
+            _occupancy = _occupancy.WithProgress(0, 0, null);
+        JobText = title;
+        if (!string.IsNullOrEmpty(_occupancyRoot))
+            WorkspaceOccupancyLock.Heartbeat(_occupancyRoot, _occupancy.ToRecord());
+        Notify();
+    }
+
     void PublishOccupancyProgress()
     {
         if (!_occupancyOwned || !_occupancy.IsActive)

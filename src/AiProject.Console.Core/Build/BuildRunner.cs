@@ -31,12 +31,13 @@ public static class BuildRunner
         }
         else if (handler == "build_stale")
         {
-            foreach (var state in BuildFreshness.AllServiceBuildStates(catalog))
+            var scan = BuildFreshness.Scan(catalog);
+            foreach (var state in scan.Services)
             {
                 if (state.Status is "stale" or "unbuilt")
                     targets.Add(Path.Combine(catalog.Root, state.Path.Replace('/', Path.DirectorySeparatorChar)));
             }
-            foreach (var state in BuildFreshness.AllProjectBuildStates(catalog))
+            foreach (var state in scan.Projects)
             {
                 if (state.Status is not ("stale" or "unbuilt"))
                     continue;

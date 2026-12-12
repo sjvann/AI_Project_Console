@@ -490,13 +490,13 @@
                 <div class="log-tools">
                     <strong>建置輸出</strong>
                     <button class="btn-primary" disabled="@(!S.CompileHelpEnabled)" @onclick="S.OpenCompileHelp">編譯求救</button>
-                    @if (!string.IsNullOrEmpty(S.BuildProgressText))
+                    @if (S.JobBusy)
+                    {
+                        <span class="build-progress">@S.JobText</span>
+                    }
+                    else if (!string.IsNullOrEmpty(S.BuildProgressText))
                     {
                         <span class="build-progress">@S.BuildProgressText</span>
-                    }
-                    @if (S.JobBusy && !string.IsNullOrEmpty(S.BuildCurrentName))
-                    {
-                        <span class="hint">@S.BuildCurrentName</span>
                     }
                 </div>
                 <pre class="log" id="build-view">@S.BuildText</pre>

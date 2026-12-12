@@ -200,7 +200,10 @@ public static class BuildFreshness
         return full;
     }
 
-    public static BuildState ServiceBuildState(ProjectCatalog catalog, ServiceEntry svc)
+    public static BuildState ServiceBuildState(ProjectCatalog catalog, ServiceEntry svc) =>
+        ServiceBuildState(catalog, svc, GitWorktreeSnapshot.Load(catalog.Root));
+
+    static BuildState ServiceBuildState(ProjectCatalog catalog, ServiceEntry svc, GitWorktreeSnapshot git)
     {
         var host = ServiceCatalogBuilder.HostService(catalog, svc);
         var projectDir = ProjectDirForService(catalog, host);
@@ -211,10 +214,13 @@ public static class BuildFreshness
             Path: host.Project,
             Output: "",
             Label: svc.Label,
-            IconPath: svc.IconPath));
+            IconPath: svc.IconPath), git);
     }
 
-    public static IReadOnlyList<BuildState> AllServiceBuildStates(ProjectCatalog catalog)
+    public static IReadOnlyList<BuildState> AllServiceBuildStates(ProjectCatalog catalog) =>
+        AllServiceBuildStates(catalog, GitWorktreeSnapshot.Load(catalog.Root));
+
+    static IReadOnlyList<BuildState> AllServiceBuildStates(ProjectCatalog catalog, GitWorktreeSnapshot git)
     {
         var seen = new HashSet<string>();
         var list = new List<BuildState>();
@@ -223,12 +229,15 @@ public static class BuildFreshness
             var host = ServiceCatalogBuilder.HostService(catalog, svc);
             if (!seen.Add(host.Id))
                 continue;
-            list.Add(ServiceBuildState(catalog, host));
+            list.Add(ServiceBuildState(catalog, host, git));
         }
         return list;
     }
 
-    public static BuildState ProjectBuildState(string root, ProjectInfo info)
+    public static BuildState ProjectBuildState(string root, ProjectInfo info) =>
+        ProjectBuildState(root, info, GitWorktreeSnapshot.Load(root));
+
+    static BuildState ProjectBuildState(string root, ProjectInfo info, GitWorktreeSnapshot git)
     {
         var projectDir = Path.Combine(root, info.RelDir.Replace('/', Path.DirectorySeparatorChar));
         var kind = info.IsTest ? "測試" : (info.IsExecutable || info.IsWeb ? "核心" : "函式庫");
@@ -242,18 +251,30 @@ public static class BuildFreshness
             Output: "",
             Language: info.Language,
             IconPath: info.IconPath,
-            Description: info.Description));
+            Description: info.Description), git);
     }
 
-    public static IReadOnlyList<BuildState> AllProjectBuildStates(ProjectCatalog catalog)
+    public static IReadOnlyList<BuildState> AllProjectBuildStates(ProjectCatalog catalog) =>
+        AllProjectBuildStates(catalog, GitWorktreeSnapshot.Load(catalog.Root));
+
+    static IReadOnlyList<BuildState> AllProjectBuildStates(ProjectCatalog catalog, GitWorktreeSnapshot git)
     {
         var kindOrder = new Dictionary<string, int> { ["核心"] = 0, ["函式庫"] = 1, ["測試"] = 2 };
         return catalog.Projects
-            .Select(p => ProjectBuildState(catalog.Root, p))
+            .Select(p => ProjectBuildState(catalog.Root, p, git))
             .OrderBy(s => s.System)
             .ThenBy(s => kindOrder.GetValueOrDefault(s.Kind, 9))
             .ThenBy(s => s.Name)
             .ToList();
+    }
+
+    /// <summary>服務與專案各看一次新鮮度，整份工作區只跑一次 git status。</summary>
+    public static FreshnessScan Scan(ProjectCatalog catalog)
+    {
+        var git = GitWorktreeSnapshot.Load(catalog.Root);
+        return new FreshnessScan(
+            AllProjectBuildStates(catalog, git),
+            AllServiceBuildStates(catalog, git));
     }
 
     public static string FormatAgo(DateTimeOffset? utc, DateTimeOffset? now = null)
@@ -307,7 +328,7 @@ public static class BuildFreshness
             },
         };
 
-    static BuildState FromScan(string root, string projectDir, BuildState seed)
+    static BuildState FromScan(string root, string projectDir, BuildState seed, GitWorktreeSnapshot git)
     {
         var (srcMtime, srcPath) = NewestSource(projectDir);
         var (outMtime, outPath) = BuildOutput(projectDir);
@@ -335,7 +356,7 @@ public static class BuildFreshness
 
         // mtime 會被 checkout／掃描器整批改寫；Git 乾淨且最後提交早於 DLL 時不要誤報需重編。
         if (status == "stale" && outMtime > 0 && (report is null || report.Ok)
-            && TryGitCleanContentStamp(root, projectDir, out var gitUnix) && gitUnix <= outMtime)
+            && TryGitCleanContentStamp(root, projectDir, git, out var gitUnix) && gitUnix <= outMtime)
         {
             status = "fresh";
             reason = "來源內容未變（Git 乾淨），僅檔案時間較新，無需重編";
@@ -390,10 +411,10 @@ public static class BuildFreshness
     /// Last commit time (unix seconds) of <paramref name="projectDir"/> when that tree has no
     /// dirty compile sources. False if not a git repo, git missing, or sources are dirty.
     /// </summary>
-    internal static bool TryGitCleanContentStamp(string root, string projectDir, out double commitUnix)
+    static bool TryGitCleanContentStamp(string root, string projectDir, GitWorktreeSnapshot git, out double commitUnix)
     {
         commitUnix = 0;
-        if (string.IsNullOrWhiteSpace(root) || string.IsNullOrWhiteSpace(projectDir))
+        if (!git.Ok || string.IsNullOrWhiteSpace(root) || string.IsNullOrWhiteSpace(projectDir))
             return false;
         string rel;
         try
@@ -411,41 +432,35 @@ public static class BuildFreshness
             return false;
         }
 
-        var git = CliUtil.FindOnPath("git");
-        if (string.IsNullOrEmpty(git))
-            return false;
-        if (RunGit(git, root, ["rev-parse", "--is-inside-work-tree"]) is not ("true", 0))
-            return false;
-        var (toplevel, topCode) = RunGit(git, root, ["rev-parse", "--show-toplevel"]);
-        if (topCode != 0 || string.IsNullOrWhiteSpace(toplevel))
-            return false;
-        if (!string.Equals(Path.GetFullPath(toplevel), Path.GetFullPath(root), StringComparison.OrdinalIgnoreCase))
+        if (HasDirtyCompileSource(git.Porcelain, rel))
             return false;
 
-        var (porcelain, stCode) = RunGit(git, root, ["-c", "core.quotepath=false", "status", "--porcelain", "--", rel]);
-        if (stCode != 0)
-            return false;
-        if (HasDirtyCompileSource(porcelain))
-            return false;
-
-        var (log, logCode) = RunGit(git, root, ["log", "-1", "--format=%ct", "--", rel]);
+        var (log, logCode) = RunGit(git.Git, root, ["log", "-1", "--format=%ct", "--", rel]);
         if (logCode != 0 || string.IsNullOrWhiteSpace(log))
             return false;
         return double.TryParse(log.Trim(), out commitUnix) && commitUnix > 0;
     }
 
-    static bool HasDirtyCompileSource(string porcelain)
+    static bool HasDirtyCompileSource(string porcelain, string? relDir = null)
     {
         if (string.IsNullOrWhiteSpace(porcelain))
             return false;
+        var prefix = string.IsNullOrEmpty(relDir) || relDir == "."
+            ? null
+            : relDir.Replace('\\', '/').TrimEnd('/') + "/";
         foreach (var raw in porcelain.Replace("\r\n", "\n").Split('\n'))
         {
             var line = raw.TrimEnd();
             if (line.Length < 4)
                 continue;
-            var path = line[3..].Trim().Replace('/', Path.DirectorySeparatorChar);
+            var path = line[3..].Trim();
             if (path.Contains(" -> ", StringComparison.Ordinal))
-                path = path.Split(" -> ", 2)[^1];
+                path = path.Split(" -> ", 2)[^1].Trim();
+            path = path.Replace('\\', '/');
+            if (prefix is not null
+                && !path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                && !path.Equals(prefix.TrimEnd('/'), StringComparison.OrdinalIgnoreCase))
+                continue;
             if (IsRuntimeState(path))
                 continue;
             if (SourceSuffixes.Contains(Path.GetExtension(path)))
@@ -472,12 +487,18 @@ public static class BuildFreshness
             using var proc = Process.Start(psi);
             if (proc is null)
                 return ("", 1);
+            // 先讀管線。大量 porcelain 塞滿緩衝時，先 WaitForExit 會等到逾時，控制台像當掉。
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            var stderrTask = proc.StandardError.ReadToEndAsync();
             if (!proc.WaitForExit(8_000))
             {
                 try { proc.Kill(entireProcessTree: true); } catch { /* ignore */ }
+                try { Task.WaitAll([stdoutTask, stderrTask], 2_000); } catch { /* ignore */ }
                 return ("", 1);
             }
-            var stdout = proc.StandardOutput.ReadToEnd().Trim();
+            // TrimEnd：porcelain 第一行以空白開頭（「 M file」）。Trim() 會吃掉它，路徑就對不齊。
+            var stdout = stdoutTask.GetAwaiter().GetResult().TrimEnd();
+            try { stderrTask.GetAwaiter().GetResult(); } catch { /* ignore */ }
             return (stdout, proc.ExitCode);
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException)
@@ -485,4 +506,36 @@ public static class BuildFreshness
             return ("", 1);
         }
     }
+
+    sealed class GitWorktreeSnapshot
+    {
+        public bool Ok { get; init; }
+        public string Git { get; init; } = "";
+        public string Porcelain { get; init; } = "";
+
+        public static GitWorktreeSnapshot Load(string root)
+        {
+            var empty = new GitWorktreeSnapshot();
+            if (string.IsNullOrWhiteSpace(root))
+                return empty;
+            var git = CliUtil.FindOnPath("git");
+            if (string.IsNullOrEmpty(git))
+                return empty;
+            if (RunGit(git, root, ["rev-parse", "--is-inside-work-tree"]) is not ("true", 0))
+                return empty;
+            var (toplevel, topCode) = RunGit(git, root, ["rev-parse", "--show-toplevel"]);
+            if (topCode != 0 || string.IsNullOrWhiteSpace(toplevel))
+                return empty;
+            if (!string.Equals(Path.GetFullPath(toplevel), Path.GetFullPath(root), StringComparison.OrdinalIgnoreCase))
+                return empty;
+            var (porcelain, stCode) = RunGit(git, root, ["-c", "core.quotepath=false", "status", "--porcelain", "--untracked-files=all"]);
+            if (stCode != 0)
+                return empty;
+            return new GitWorktreeSnapshot { Ok = true, Git = git, Porcelain = porcelain };
+        }
+    }
 }
+
+public sealed record FreshnessScan(
+    IReadOnlyList<BuildState> Projects,
+    IReadOnlyList<BuildState> Services);

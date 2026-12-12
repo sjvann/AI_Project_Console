@@ -41,8 +41,9 @@ public sealed class StackWorkspace
         await Task.WhenAll(healthTask, runtimeTask).ConfigureAwait(false);
         var health = await healthTask.ConfigureAwait(false);
         var runtime = await runtimeTask.ConfigureAwait(false);
-        var svcStates = BuildFreshness.AllServiceBuildStates(Catalog);
-        var prj = BuildFreshness.AllProjectBuildStates(Catalog);
+        var scan = BuildFreshness.Scan(Catalog);
+        var svcStates = scan.Services;
+        var prj = scan.Projects;
         var ready = Catalog.Services.Count(s => health.GetValueOrDefault(s.Id));
         var staleSvc = svcStates.Count(s => s.Status is "stale" or "unbuilt");
         var stalePrj = prj.Count(p => p.Status is "stale" or "unbuilt");
@@ -76,8 +77,9 @@ public sealed class StackWorkspace
         var runtime = await runtimeTask.ConfigureAwait(false);
         var ready = Catalog.Services.Count(s => health.GetValueOrDefault(s.Id));
         var offline = Catalog.Services.Count - ready;
-        var staleSvc = BuildFreshness.AllServiceBuildStates(Catalog).Count(s => s.Status is "stale" or "unbuilt");
-        var stalePrj = BuildFreshness.AllProjectBuildStates(Catalog).Count(p => p.Status is "stale" or "unbuilt");
+        var dutyScan = BuildFreshness.Scan(Catalog);
+        var staleSvc = dutyScan.Services.Count(s => s.Status is "stale" or "unbuilt");
+        var stalePrj = dutyScan.Projects.Count(p => p.Status is "stale" or "unbuilt");
         var (_, audit) = McpAuditLog.ReadRecent(Runtime, 80);
         var fails = audit.Where(e => !e.Ok).ToList();
         var incidents = fails.Where(e => e.IsIncident).ToList();

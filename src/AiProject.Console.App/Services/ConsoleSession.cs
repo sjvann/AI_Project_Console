@@ -4819,14 +4819,15 @@ public sealed partial class ConsoleSession : IDisposable
                 ? []
                 : Projects.Where(p => !string.IsNullOrEmpty(p.Activity))
                     .ToDictionary(p => p.Path, p => p.Activity, StringComparer.OrdinalIgnoreCase);
-            var proj = BuildFreshness.AllProjectBuildStates(catalog);
+            var scan = BuildFreshness.Scan(catalog);
+            var proj = scan.Projects;
             if (previous.Count > 0)
             {
                 proj = proj.Select(p => previous.TryGetValue(p.Path, out var act)
                     ? p with { Activity = act }
                     : p).ToList();
             }
-            var svcStates = BuildFreshness.AllServiceBuildStates(catalog);
+            var svcStates = scan.Services;
             var staleSvc = svcStates.Count(s => s.Status is "stale" or "unbuilt");
             var stalePrj = proj.Count(p => p.Status is "stale" or "unbuilt");
             Projects = proj;
@@ -5293,49 +5294,95 @@ public sealed partial class ConsoleSession : IDisposable
     {
         if (!RequireCatalog())
             return;
+        var prepare = handler switch
+        {
+            "build_services" => "正在整理要編譯的服務…",
+            "build_projects" => "正在整理要編譯的專案…",
+            _ => "正在確認過期項目…",
+        };
+        if (!TryBeginOccupancy(prepare, OccupancyKind.Scan))
+            return;
+
         var catalog = Catalog!;
+        var cached = Projects;
         LeftTab = "prj";
         ClearBuildLog();
         LastBuildFailure = null;
         CompileHelpEnabled = false;
-        Notify();
-        var targets = BuildRunner.TargetsFor(catalog, handler);
-        if (targets.Count == 0)
+        AppendBuild(prepare.TrimEnd('…'));
+        FlushBuildLog(force: true);
+
+        IReadOnlyList<string> targets;
+        BuildGraphPlan? graph;
+        try
         {
+            (targets, graph) = await Task.Run(
+                () => ResolveBuildPlan(catalog, handler, cached),
+                JobToken);
+            JobToken.ThrowIfCancellationRequested();
+        }
+        catch (OperationCanceledException)
+        {
+            EndOccupancy();
+            JobText = "已取消";
+            Notify();
+            return;
+        }
+        catch (Exception ex)
+        {
+            EndOccupancy();
+            PresentOutcome(prepare, ex.Message, error: true);
+            return;
+        }
+
+        if (targets.Count == 0 || graph is null)
+        {
+            EndOccupancy();
+            JobText = "沒有需要編譯的項目";
+            Notify();
             _native.Info("沒有需要編譯的項目", "這個工作區目前沒有可編譯的專案。");
             return;
         }
+
+        var plan = graph;
+        AppendBuild(DescribeBuildPlan(targets, plan));
+        FlushBuildLog(force: true);
+        EndOccupancy();
+        JobText = $"準備編譯 {targets.Count} 個項目…";
+        Notify();
+
         if (!await EnsureBuildToolsAsync(targets).ConfigureAwait(false))
             return;
-        var graph = BuildGraph.Plan(catalog.Root, targets);
+
         await RunJobAsync("建置中…", async () =>
         {
-            await BeginBuildBatchAsync(graph.Steps).ConfigureAwait(false);
-            foreach (var original in targets)
-                MarkBuildActivity(original, "queued");
+            await BeginBuildBatchAsync(targets, rescan: false).ConfigureAwait(false);
             var allLines = new List<string>();
             string? failedTarget = null;
             var failedCode = 0;
-            foreach (var step in graph.Steps)
+            foreach (var step in plan.Steps)
             {
                 JobToken.ThrowIfCancellationRequested();
-                var covered = graph.CoveredByStep.TryGetValue(step, out var list) ? list : [step];
+                var covered = plan.CoveredByStep.TryGetValue(step, out var list) ? list : [step];
                 foreach (var item in covered)
                     MarkBuildActivity(item, "building");
-                BuildCurrentName = Path.GetFileName(BuildFreshness.ToProjectDir(catalog.Root, step));
+                BuildCurrentName = DisplayBuildName(step);
                 PublishOccupancyProgress();
                 JobText = $"建置中 {BuildProgressText} · {BuildCurrentName}";
                 Notify();
-                var header = $"=== build {step} ===";
+                var header = covered.Count > 1 && File.Exists(step)
+                    ? $"=== 編譯方案 {Path.GetFileName(step)}（涵蓋 {covered.Count} 個項目）==="
+                    : $"=== build {step} ===";
                 allLines.Add(header);
                 AppendBuild(header);
+                FlushBuildLog(force: true);
                 var progress = new Progress<string>(line =>
                 {
                     allLines.Add(line);
                     AppendBuild(line);
                 });
                 var (code, _) = await BuildRunner.BuildAsync(catalog.Root, step, progress, JobToken).ConfigureAwait(false);
-                var footer = $"exit {code}  ({step})";
+                var footer = $"exit {code}  ({DisplayBuildName(step)})";
                 allLines.Add(footer);
                 AppendBuild(footer);
                 FinishBuildStep(step, covered, code);
@@ -5347,10 +5394,57 @@ public sealed partial class ConsoleSession : IDisposable
             }
             if (failedTarget is not null)
                 RememberBuildFailure(failedTarget, failedCode, string.Join('\n', allLines));
+            var summary = BuildFailedCount > 0
+                ? $"編譯結束：{BuildProgressText}。"
+                : $"編譯結束：{BuildDone} 個項目已編過。接著更新需重編狀態。";
+            AppendBuild(summary);
+            SetOccupancyPhase("正在更新編譯狀態…", OccupancyKind.Scan, showCounts: false);
+            await RefreshBuildStatesAsync(clearActivity: false).ConfigureAwait(false);
             JobText = BuildProgressText;
             return (string?)null;
         }, refreshBuilds: false).ConfigureAwait(false);
-        await RefreshBuildStatesAsync(clearActivity: false).ConfigureAwait(false);
+    }
+
+    static (IReadOnlyList<string> Targets, BuildGraphPlan? Graph) ResolveBuildPlan(
+        ProjectCatalog catalog,
+        string handler,
+        IReadOnlyList<BuildState> cachedProjects)
+    {
+        IReadOnlyList<string> targets;
+        if (handler == "build_stale" && cachedProjects.Count > 0)
+        {
+            var stale = new List<string>();
+            foreach (var project in cachedProjects)
+            {
+                if (project.Status is not ("stale" or "unbuilt") || string.IsNullOrWhiteSpace(project.Path))
+                    continue;
+                stale.Add(Path.Combine(catalog.Root, project.Path.Replace('/', Path.DirectorySeparatorChar)));
+            }
+            targets = BuildRunner.Canonicalize(catalog.Root, stale);
+        }
+        else
+            targets = BuildRunner.TargetsFor(catalog, handler);
+
+        if (targets.Count == 0)
+            return (targets, null);
+        return (targets, BuildGraph.Plan(catalog.Root, targets));
+    }
+
+    static string DescribeBuildPlan(IReadOnlyList<string> targets, BuildGraphPlan graph)
+    {
+        if (!graph.CollapsedToSolution)
+            return $"將逐一編譯 {targets.Count} 個項目。";
+        var sln = Path.GetFileName(graph.Steps[0]);
+        var covered = graph.CoveredByStep.TryGetValue(graph.Steps[0], out var list) ? list.Count : targets.Count;
+        return $"畫面上有 {targets.Count} 個過期項目。其中 {covered} 個 .NET 專案改編譯方案 {sln} 一次，進度會停在這個方案名稱，直到它結束。";
+    }
+
+    static string DisplayBuildName(string step)
+    {
+        if (File.Exists(step))
+            return Path.GetFileName(step);
+        var trimmed = step.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        return Path.GetFileName(trimmed);
     }
 
     private async Task LaunchAgentAsync(string prompt, string status)
@@ -5416,13 +5510,16 @@ public sealed partial class ConsoleSession : IDisposable
         return string.IsNullOrWhiteSpace(AgentCliPath) ? null : AgentCliPath.Trim();
     }
 
-    private async Task BeginBuildBatchAsync(IReadOnlyList<string> targets)
+    private async Task BeginBuildBatchAsync(IReadOnlyList<string> targets, bool rescan = true)
     {
         BuildDone = 0;
         BuildFailedCount = 0;
         BuildTotal = targets.Count;
         BuildCurrentName = "";
-        await RefreshBuildStatesAsync(clearActivity: true).ConfigureAwait(false);
+        if (rescan)
+            await RefreshBuildStatesAsync(clearActivity: true).ConfigureAwait(false);
+        else
+            Projects = Projects.Select(p => string.IsNullOrEmpty(p.Activity) ? p : p with { Activity = "" }).ToList();
         foreach (var target in targets)
             MarkBuildActivity(target, "queued");
         Notify();
@@ -5433,9 +5530,10 @@ public sealed partial class ConsoleSession : IDisposable
 
     private void FinishBuildStep(string step, IReadOnlyList<string> covered, int exitCode)
     {
-        BuildDone++;
+        var count = Math.Max(1, covered.Count);
+        BuildDone += count;
         if (exitCode != 0)
-            BuildFailedCount++;
+            BuildFailedCount += count;
         var activity = exitCode == 0 ? "ok" : "failed";
         foreach (var target in covered)
         {
