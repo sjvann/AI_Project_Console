@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "0.6.30",
+    [string]$Version = "0.6.31",
     [string]$Configuration = "Release",
     [string]$Runtime = "win-x64",
     [switch]$SkipSign,
