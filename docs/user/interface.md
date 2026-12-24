@@ -101,7 +101,7 @@ git 狀態、提交、CI、PR 已改到 Pulse，摘要列不再重複。
 - **隨 xxx** — 這個項目掛在另一個行程上（例如 Web 跟 API 同一 process），不要單獨啟動
 - **失敗** — 滑鼠停上看啟動錯誤；右側 Log 有完整輸出
 
-`ai-project.json` 的 `group` 可用 `Lab/HL7` 表示次群組；同一群組若名稱開頭自然分成兩組以上（例如 HL7…／SFTP…），也會自動出現次群組。沒有服務時：放清單，或確認 `launchSettings.json` 有 `applicationUrl`。
+`ai-project.json` 的 `group` 可用 `Lab/HL7` 表示次群組；同一群組若名稱開頭自然分成兩組以上（例如 HL7…／SFTP…），也會自動出現次群組。掃描時若專案路徑尾端資料夾是 `Api` 或 `Client`（例如 `Modules/ACTV/src/Api`），會自動歸到 `第一層/API` 或 `第一層/Client`。沒有服務時：放清單，或確認 `launchSettings.json` 有 `applicationUrl`。
 
 選一個服務後，右側顯示它的輸出。可搜尋、跟隨最新、清空顯示（不清實體檔）、開啟 `.ai_project/logs` 資料夾。線上服務異常時，工具列、服務列與右側 Log 都有 **執行求救**。
 

@@ -563,6 +563,50 @@ public class CatalogTests
         }
     }
 
+    [Theory]
+    [InlineData("Modules/ACTV/src/Api", "Modules/API")]
+    [InlineData("Modules/ACTV/src/Client", "Modules/Client")]
+    [InlineData(@"Modules\PERS\src\Api", "Modules/API")]
+    [InlineData("Modules/ACTV/src/Tests/Api.Tests", "Modules")]
+    [InlineData("LongTermCare.NewBackend", "LongTermCare.NewBackend")]
+    [InlineData("src/Demo.Api", "src")]
+    [InlineData("", "其他")]
+    public void GuessGroup_SplitsApiAndClientLeafFolders(string relDir, string expected)
+    {
+        Assert.Equal(expected, ProjectScanner.GuessGroup(relDir));
+    }
+
+    [Fact]
+    public void BuildCatalog_ModuleApiAndClientBecomeNestedGroups()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "ai-console-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            WriteWeb(root, Path.Combine("Modules", "ACTV", "src", "Api"), "ACTV.Api", 45320);
+            WriteWeb(root, Path.Combine("Modules", "ACTV", "src", "Client"), "ACTV.Client", 46000);
+            WriteWeb(root, Path.Combine("Modules", "PERS", "src", "Api"), "PERS.Api", 45321);
+            WriteWeb(root, Path.Combine("Modules", "PERS", "src", "Client"), "PERS.Client", 46001);
+            File.WriteAllText(Path.Combine(root, "ai-project.json"), """{ "name": "CareMatrix" }""");
+
+            var catalog = ServiceCatalogBuilder.Build(root);
+            Assert.Equal("Modules/API", Assert.Single(catalog.Services, s => s.Stem == "ACTV.Api").Group);
+            Assert.Equal("Modules/Client", Assert.Single(catalog.Services, s => s.Stem == "ACTV.Client").Group);
+            Assert.Equal("Modules/API", Assert.Single(catalog.Services, s => s.Stem == "PERS.Api").Group);
+            Assert.Equal("Modules/Client", Assert.Single(catalog.Services, s => s.Stem == "PERS.Client").Group);
+
+            var roots = ServiceGroupTree.Build(catalog.Services);
+            var modules = Assert.Single(roots, n => n.Key == "Modules");
+            Assert.Empty(modules.Services);
+            Assert.Equal(["Modules/API", "Modules/Client"], modules.Children.Select(n => n.Key));
+            Assert.Equal(2, modules.Children[0].ServiceCount);
+            Assert.Equal(2, modules.Children[1].ServiceCount);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     [Fact]
     public void BuildCatalog_WebApiDefaultsOpenUrlToScalar()
     {
@@ -815,6 +859,70 @@ public class CatalogTests
         {
             Directory.Delete(root, recursive: true);
         }
+    }
+
+    [Fact]
+    public void BuildCatalog_GroupOverrideKeepsLaunchUrl()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "ai-console-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            WriteWeb(root, "LongTermCare.NursingHome.Frontend", 45691);
+            WriteWeb(root, "LongTermCare.Frontend", 7125);
+            WriteWeb(root, "LongTermCare.ModuleDesigner.Core", 5099);
+            File.WriteAllText(Path.Combine(root, "ai-project.json"), """
+            {
+              "name": "CareMatrix",
+              "groupOverrides": [
+                { "path": "LongTermCare.NursingHome.Frontend", "group": "產品前端/護理之家" },
+                { "path": "LongTermCare.Frontend", "group": "平台殼" },
+                { "path": "LongTermCare.ModuleDesigner", "group": "模組工具" }
+              ],
+              "groups": [
+                { "id": "產品前端", "description": "依業種分開的現場工作台" },
+                { "id": "產品前端/護理之家", "description": "只經 Middleway" }
+              ]
+            }
+            """);
+            var catalog = ServiceCatalogBuilder.Build(root);
+            var nh = Assert.Single(catalog.Services, s => s.Stem == "LongTermCare.NursingHome.Frontend");
+            var shell = Assert.Single(catalog.Services, s => s.Stem == "LongTermCare.Frontend");
+            var core = Assert.Single(catalog.Services, s => s.Stem == "LongTermCare.ModuleDesigner.Core");
+            Assert.Equal("產品前端/護理之家", nh.Group);
+            Assert.Equal("平台殼", shell.Group);
+            Assert.Equal("LongTermCare.ModuleDesigner.Core", core.Group);
+            Assert.Contains("45691", nh.Health);
+            Assert.Contains("7125", shell.OpenUrl);
+            Assert.Equal("依業種分開的現場工作台", catalog.GroupDescriptions["產品前端"]);
+            Assert.Equal("只經 Middleway", catalog.GroupDescriptions["產品前端/護理之家"]);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    static void WriteWeb(string root, string name, int port) =>
+        WriteWeb(root, name, name, port);
+
+    static void WriteWeb(string root, string relativeDir, string projectName, int port)
+    {
+        var proj = Path.Combine(root, relativeDir, "Properties");
+        Directory.CreateDirectory(proj);
+        File.WriteAllText(Path.Combine(root, relativeDir, projectName + ".csproj"), """
+        <Project Sdk="Microsoft.NET.Sdk.Web">
+          <PropertyGroup>
+            <TargetFramework>net8.0</TargetFramework>
+          </PropertyGroup>
+        </Project>
+        """);
+        File.WriteAllText(Path.Combine(proj, "launchSettings.json"), $$"""
+        {
+          "profiles": {
+            "http": { "applicationUrl": "http://localhost:{{port}}" }
+          }
+        }
+        """);
     }
 
     static string CreateTempProject()

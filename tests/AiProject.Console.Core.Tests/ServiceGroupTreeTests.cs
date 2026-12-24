@@ -72,6 +72,26 @@ public class ServiceGroupTreeTests
     }
 
     [Fact]
+    public void Build_ModuleApiAndClientPaths_NestUnderModules()
+    {
+        var roots = ServiceGroupTree.Build(
+        [
+            Svc("actv-api", "Modules/API", "ACTV.Api"),
+            Svc("pers-api", "Modules/API", "PERS.Api"),
+            Svc("actv-client", "Modules/Client", "ACTV.Client"),
+            Svc("pers-client", "Modules/Client", "PERS.Client"),
+        ]);
+
+        var modules = Assert.Single(roots);
+        Assert.Equal("Modules", modules.Key);
+        Assert.Empty(modules.Services);
+        Assert.Equal(["API", "Client"], modules.Children.Select(n => n.Name));
+        Assert.Equal(["actv-api", "pers-api"], modules.Children[0].Services.Select(s => s.Id));
+        Assert.Equal(["actv-client", "pers-client"], modules.Children[1].Services.Select(s => s.Id));
+        Assert.Equal(4, modules.ServiceCount);
+    }
+
+    [Fact]
     public void Build_InfersSubgroupsFromSharedLabelPrefix()
     {
         var roots = ServiceGroupTree.Build(

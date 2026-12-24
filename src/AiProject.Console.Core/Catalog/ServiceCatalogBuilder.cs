@@ -112,7 +112,7 @@ public static class ServiceCatalogBuilder
         var scan = SkipProjectScan(manifest)
             ? new ScanResult(root, [])
             : ProjectScanner.ScanWorkspace(root, lines);
-        var projects = ProjectPurpose.Fill(root, manifest, scan.Projects).ToList();
+        var projects = ApplyGroupOverrides(manifest, ProjectPurpose.Fill(root, manifest, scan.Projects)).ToList();
         var scanned = DedupeIds(ProjectScanner.ExternalServiceCandidates(scan with { Projects = projects }).Select(FromScan).ToList());
         if (services.Count == 0)
             services = scanned;
@@ -165,6 +165,60 @@ public static class ServiceCatalogBuilder
         };
         ProjectPurpose.TryWrite(catalog);
         return catalog;
+    }
+
+    /// <summary>
+    /// 讀 <c>groupOverrides</c>：[{ "path"|"project", "group" }]。只改掃描到的群組，不覆寫啟動網址。
+    /// 同路徑若已在 <c>services</c> 寫了 <c>group</c>，清單該列仍以整筆覆寫為準。
+    /// 較長的 path 優先，避免 <c>LongTermCare.ModuleDesigner</c> 吃掉 <c>LongTermCare.ModuleDesigner.Core</c>。
+    /// </summary>
+    internal static IReadOnlyList<ProjectInfo> ApplyGroupOverrides(JsonObject manifest, IReadOnlyList<ProjectInfo> projects)
+    {
+        var rules = ReadGroupOverrides(manifest);
+        if (rules.Count == 0 || projects.Count == 0)
+            return projects;
+        var list = new List<ProjectInfo>(projects.Count);
+        foreach (var project in projects)
+        {
+            var group = MatchGroupOverride(rules, ProjectKey(project.RelDir));
+            list.Add(group is null ? project : project with { Group = group });
+        }
+        return list;
+    }
+
+    internal static IReadOnlyList<(string Path, string Group)> ReadGroupOverrides(JsonObject manifest)
+    {
+        var node = manifest["groupOverrides"] ?? manifest["group_overrides"];
+        if (node is not JsonArray arr || arr.Count == 0)
+            return [];
+        var list = new List<(string Path, string Group)>();
+        foreach (var item in arr)
+        {
+            if (item is not JsonObject obj)
+                continue;
+            var path = ProjectKey(JsonUtil.Pick(JsonUtil.Str(obj["path"]), JsonUtil.Str(obj["project"])));
+            var group = JsonUtil.Str(obj["group"]).Trim().Replace('\\', '/');
+            if (string.IsNullOrEmpty(path) || string.IsNullOrEmpty(group))
+                continue;
+            list.Add((path, group));
+        }
+        return list;
+    }
+
+    internal static string? MatchGroupOverride(IReadOnlyList<(string Path, string Group)> rules, string projectKey)
+    {
+        string? found = null;
+        var best = -1;
+        foreach (var rule in rules)
+        {
+            var hit = projectKey.Equals(rule.Path, StringComparison.OrdinalIgnoreCase)
+                || projectKey.StartsWith(rule.Path + "/", StringComparison.OrdinalIgnoreCase);
+            if (!hit || rule.Path.Length <= best)
+                continue;
+            best = rule.Path.Length;
+            found = rule.Group;
+        }
+        return found;
     }
 
     /// <summary>

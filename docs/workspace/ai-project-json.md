@@ -49,7 +49,7 @@ Copy-Item schema/ai-project.example.json .\ai-project.json
 | `health` | 否 | 健康檢查。HTTP URL；或桌面程式用 `mutex:Local\Name`、`tcp:17888`。空白且有 port 時預設 `http://127.0.0.1:{port}/health` |
 | `openUrl` | 否 | 「開啟」用的瀏覽器網址 |
 | `aspnetUrls` | 否 | 傳給 ASP.NET 的 `ASPNETCORE_URLS`（也可用 `urls`） |
-| `group` | 否 | 左側分組標題。可用 `Lab/HL7` 表示次群組（`/` 分段，也接受 `\`）。未寫斜線則先當單層；若同一群組裡有兩種以上共用名稱開頭（例如兩個 HL7…、兩個 SFTP…），畫面會自動拆次群組。要固定層級請寫路徑 |
+| `group` | 否 | 左側分組標題。可用 `Lab/HL7` 表示次群組（`/` 分段，也接受 `\`）。未寫斜線則先當單層；若同一群組裡有兩種以上共用名稱開頭（例如兩個 HL7…、兩個 SFTP…），畫面會自動拆次群組。掃描預設取路徑第一層；尾端資料夾是 `Api`／`Client` 時改為 `第一層/API`、`第一層/Client`。要固定層級請寫路徑 |
 | `hostedBy` | 否 | 掛在另一個服務的 id 上，不單獨啟動 |
 | `preStart` | 否 | 相對工作區根的腳本；也可用 `ensure`。啟動該服務前先跑，失敗則不起行程。**禁止**用來啟動另一條產品線。依副檔名分流：`.py` 用 `py -3`／`python`／`python3`；`.ps1` 用 powershell／pwsh；`.sh` 用 bash |
 | `dependsOn` | 否 | 另一個行程的啟動相依（見下方）。與 `hostedBy` 不同。**開啟**與**啟動**都會先起相依 |
@@ -67,7 +67,19 @@ Copy-Item schema/ai-project.example.json .\ai-project.json
 ]
 ```
 
-也可用 `serviceGroups`／`service_groups`。`id`（或 `name`／`key`）對齊 `services[].group` 的頂層段；`description`（或 `label`／`summary`）為短說明。未宣告的群組不顯示說明。
+也可用 `serviceGroups`／`service_groups`。`id`（或 `name`／`key`）對齊 `services[].group` 的頂層段或 `群組/次群組` 全路徑；`description`（或 `label`／`summary`）為短說明。未宣告的群組不顯示說明。
+
+## 只改群組（groupOverrides）
+
+掃描結果的 port、健康檢查與開啟網址要留著，只改左側群組時用這個，不要為了改群組再寫一筆會整列覆寫的 `services`。
+
+```json
+"groupOverrides": [
+  { "path": "LongTermCare.NursingHome.Frontend", "group": "產品前端/護理之家" }
+]
+```
+
+`path` 對齊專案相對路徑（`.csproj` 可省略）。也可用 `project`、`group_overrides`。路徑較長者優先。`group` 可用 `產品前端/護理之家` 做出次群組。尚未建立的產品不會出現在服務列。同路徑若 `services` 已寫 `group`，那一列仍以清單整筆為準。
 
 ## 專案用途（所有專案）
 

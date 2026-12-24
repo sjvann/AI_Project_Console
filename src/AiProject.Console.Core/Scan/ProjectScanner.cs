@@ -458,10 +458,28 @@ public static class ProjectScanner
         }
     }
 
-    private static string GuessGroup(string relDir)
+    /// <summary>
+    /// 預設群組取相對路徑第一層。尾端資料夾是 <c>Api</c>／<c>Client</c> 時再拆次群組
+    /// （例如 <c>Modules/ACTV/src/Api</c> → <c>Modules/API</c>），避免上百個模組服務擠在同一層。
+    /// </summary>
+    internal static string GuessGroup(string relDir)
     {
-        var top = relDir.Split('/', 2)[0];
-        return string.IsNullOrEmpty(top) ? "其他" : top;
+        var normalized = (relDir ?? "").Replace('\\', '/').Trim('/');
+        if (string.IsNullOrEmpty(normalized))
+            return "其他";
+        var parts = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length == 0)
+            return "其他";
+        var top = parts[0];
+        if (parts.Length >= 2)
+        {
+            var leaf = parts[^1];
+            if (leaf.Equals("Api", StringComparison.OrdinalIgnoreCase))
+                return top + "/API";
+            if (leaf.Equals("Client", StringComparison.OrdinalIgnoreCase))
+                return top + "/Client";
+        }
+        return top;
     }
 
     private static string LocalName(XName name) => name.LocalName;
